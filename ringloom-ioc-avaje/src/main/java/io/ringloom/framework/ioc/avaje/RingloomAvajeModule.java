@@ -17,8 +17,10 @@ import io.ringloom.framework.generated.GeneratedKvStoreBinding;
 import io.ringloom.framework.generated.GeneratedMessageDispatcher;
 import io.ringloom.framework.generated.GeneratedRingloomApplication;
 import io.ringloom.framework.generated.GeneratedRingloomApplicationProvider;
+import io.ringloom.framework.generated.GeneratedTopicPublisherBinding;
 import io.ringloom.framework.kv.KvRuntime;
 import io.ringloom.framework.metrics.RingloomMetrics;
+import io.ringloom.framework.metrics.RuntimeRingloomMetrics;
 import io.ringloom.framework.metrics.UnavailableRingloomMetrics;
 import io.ringloom.framework.request.RequestResponseRegistry;
 import io.ringloom.framework.serialization.SerializerModule;
@@ -137,10 +139,16 @@ public final class RingloomAvajeModule implements AvajeModule.Custom {
         if (avajeConfig.registerGeneratedClients()) {
             registerLazyGeneratedClients(builder, generatedApplication, runtimeReference);
             registerLazyGeneratedKvStores(builder, generatedApplication, runtimeReference);
+            registerLazyGeneratedTopicPublishers(builder, generatedApplication, runtimeReference);
         }
         if (config.kv().enabled()) {
             registerKvRuntime(builder, runtimeReference);
         }
+        RingloomMetrics metrics = resolveMetrics(builder);
+        if (metrics == UnavailableRingloomMetrics.INSTANCE) {
+            metrics = new RuntimeRingloomMetrics();
+        }
+        registerAbsent(builder, RingloomMetrics.class, metrics);
         buildDiscoveredAvajeModules(builder);
         registerAbsent(builder, GeneratedRingloomApplication.class, generatedApplication);
         registerAbsent(builder, GeneratedMessageDispatcher.class, new DeferredMessageDispatcher(generatedApplication));
@@ -148,14 +156,12 @@ public final class RingloomAvajeModule implements AvajeModule.Custom {
         SerializerRegistry serializers = resolveSerializers(builder, generatedApplication, config);
         registerAbsent(builder, SerializerRegistry.class, serializers);
 
-        RingloomMetrics metrics = resolveMetrics(builder);
         TraceAdapter traceAdapter = resolveTraceAdapter(builder);
         registerAbsent(builder, TraceAdapter.class, traceAdapter);
 
         RingloomRuntime runtime =
                 new RingloomRuntime(config, generatedApplication, serializers, metrics, traceAdapter, resolveLogger());
         runtimeReference.set(runtime);
-        registerAbsent(builder, RingloomMetrics.class, runtime.metrics());
         registerAbsent(builder, RingloomRuntime.class, runtime);
 
         RingloomApplicationRunner application = new RingloomApplicationRunner(
@@ -241,6 +247,22 @@ public final class RingloomAvajeModule implements AvajeModule.Custom {
             Builder builder, Class<T> storeType, AtomicReference<RingloomRuntime> runtimeReference) {
         if (!builder.contains(storeType)) {
             builder.withBean(storeType, lazyGeneratedClient(storeType, runtimeReference));
+        }
+    }
+
+    void registerLazyGeneratedTopicPublishers(
+            Builder builder,
+            GeneratedRingloomApplication generatedApplication,
+            AtomicReference<RingloomRuntime> runtimeReference) {
+        for (GeneratedTopicPublisherBinding binding : generatedApplication.topicPublishers()) {
+            registerLazyGeneratedTopicPublisher(builder, binding.publisherType(), runtimeReference);
+        }
+    }
+
+    private <T> void registerLazyGeneratedTopicPublisher(
+            Builder builder, Class<T> publisherType, AtomicReference<RingloomRuntime> runtimeReference) {
+        if (!builder.contains(publisherType)) {
+            builder.withBean(publisherType, lazyGeneratedClient(publisherType, runtimeReference));
         }
     }
 

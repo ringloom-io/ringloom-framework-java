@@ -70,7 +70,8 @@ public final class {{appName}} implements GeneratedRingloomApplication {
     this.serializers = java.util.Objects.requireNonNull(serializers, "serializers");
     generatedComponents();
     generatedDispatcher().initializeSerializers(serializers);
-  }
+{{#hasTopicDispatcher}}    generatedTopicDispatcher().initializeSerializers(serializers);
+{{/hasTopicDispatcher}}  }
 {{{partitionKeyExtractorSources}}}
 {{{scheduleRegistrationSources}}}
 
@@ -109,6 +110,7 @@ public final class {{appName}} implements GeneratedRingloomApplication {
     if (topicDispatcher == null) {
       // Topic ids are zero until the runtime calls initializeTopicIds(...) after registration.
       topicDispatcher = new {{topicDispatcherName}}(generatedComponents(), new long[] { {{{initialTopicIds}}} });
+      topicDispatcher.initializeSerializers(this.serializers);
     }
     return topicDispatcher;
   }

@@ -17,6 +17,9 @@ import io.ringloom.framework.processor.model.SbePayloadModel;
 import io.ringloom.framework.processor.model.Schedule;
 import io.ringloom.framework.processor.model.SourceHelpers;
 import io.ringloom.framework.processor.model.Symbols;
+import io.ringloom.framework.processor.model.TopicHandler;
+import io.ringloom.framework.processor.model.TopicPublish;
+import io.ringloom.framework.processor.model.TopicPublisher;
 import io.ringloom.framework.processor.validation.ClientValidator;
 import io.ringloom.framework.processor.validation.HandlerValidator;
 import io.ringloom.framework.processor.validation.SbeValidator;
@@ -157,7 +160,9 @@ public final class ApplicationSourceGenerator {
             model.put("serviceName", SourceHelpers.escape(service));
             model.put("clientBindingSources", clientBindings.toString());
             model.put("componentTypeSources", componentTypeSources(components));
-            model.put("serializerRegistrationSources", serializerRegistrationSources(clients, handlers, kvStores));
+            model.put(
+                    "serializerRegistrationSources",
+                    serializerRegistrationSources(clients, handlers, kvStores, topicPublishers, topicHandlers));
             model.put("partitionKeyExtractorSources", partitionKeyExtractorSources(handlers));
             model.put("scheduleRegistrationSources", scheduleRegistrationSources(schedules));
             // Topic bindings.
@@ -311,7 +316,7 @@ public final class ApplicationSourceGenerator {
     }
 
     public String serializerRegistrationSources(List<TypeElement> clients, List<Handler> handlers) {
-        return serializerRegistrationSources(clients, handlers, List.of());
+        return serializerRegistrationSources(clients, handlers, List.of(), List.of(), List.of());
     }
 
     /**
@@ -324,6 +329,26 @@ public final class ApplicationSourceGenerator {
      */
     public String serializerRegistrationSources(
             List<TypeElement> clients, List<Handler> handlers, List<KvStore> kvStores) {
+        return serializerRegistrationSources(clients, handlers, kvStores, List.of(), List.of());
+    }
+
+    /**
+     * Renders serializer registrations for clients, handlers, KV stores, topic publishers, and topic
+     * handlers.
+     *
+     * @param clients         the client interfaces
+     * @param handlers        the handlers
+     * @param kvStores        the KV store interfaces
+     * @param topicPublishers the topic publisher interfaces
+     * @param topicHandlers   the topic handlers
+     * @return the registration source
+     */
+    public String serializerRegistrationSources(
+            List<TypeElement> clients,
+            List<Handler> handlers,
+            List<KvStore> kvStores,
+            List<TopicPublisher> topicPublishers,
+            List<TopicHandler> topicHandlers) {
         Map<String, String> registrations = new LinkedHashMap<>();
         Set<String> sbeEncoderTypes = new java.util.HashSet<>();
         Set<String> sbeDecoderTypes = new java.util.HashSet<>();
@@ -374,6 +399,14 @@ public final class ApplicationSourceGenerator {
         }
         collectKvRegistrations(
                 kvStores, registrations, sbeEncoderTypes, sbeDecoderTypes, explicitForyTypes, defaultForyTypes);
+        collectTopicRegistrations(
+                topicPublishers,
+                topicHandlers,
+                registrations,
+                sbeEncoderTypes,
+                sbeDecoderTypes,
+                explicitForyTypes,
+                defaultForyTypes);
         StringBuilder out = new StringBuilder();
         for (String source : registrations.values()) {
             out.append(source);
@@ -424,6 +457,56 @@ public final class ApplicationSourceGenerator {
                     collectForyTypes(method.serializer(), valueElement.asType(), explicitForyTypes, defaultForyTypes);
                 }
             }
+        }
+    }
+
+    /**
+     * Topic payloads have no fixed RingLoom message template id; SBE codecs are registered with
+     * template id {@code 0} unless a client or handler already registers the same type.
+     */
+    private void collectTopicRegistrations(
+            List<TopicPublisher> topicPublishers,
+            List<TopicHandler> topicHandlers,
+            Map<String, String> registrations,
+            Set<String> sbeEncoderTypes,
+            Set<String> sbeDecoderTypes,
+            Set<String> explicitForyTypes,
+            Set<String> defaultForyTypes) {
+        for (TopicPublisher publisher : topicPublishers) {
+            for (TopicPublish publish : publisher.publishMethods()) {
+                if (publish.payloadParameter() == null || Symbols.MEMORY_SEGMENT.equals(publish.payloadType())) {
+                    continue;
+                }
+                String payloadType = publish.payloadType();
+                String serializer = publish.annotation().serializer();
+                if (SbePayloadModel.usesSbe(serializer, payloadType)) {
+                    if (sbeEncoderTypes.add(payloadType)) {
+                        registrations.putIfAbsent(
+                                "topic|sbe|encoder|" + payloadType,
+                                sbeClientRegistrationSource(Symbols.SBE_SERIALIZER, 0, payloadType));
+                    }
+                    continue;
+                }
+                collectForyTypes(serializer, publish.payloadParameter().asType(), explicitForyTypes, defaultForyTypes);
+            }
+        }
+        for (TopicHandler handler : topicHandlers) {
+            if (handler.payloadParameter() == null
+                    || handler.payloadType() == null
+                    || Symbols.MEMORY_SEGMENT.equals(handler.payloadType())) {
+                continue;
+            }
+            String payloadType = handler.payloadType();
+            String serializer = handler.annotation().serializer();
+            if (SbePayloadModel.usesSbe(serializer, payloadType)) {
+                if (sbeDecoderTypes.add(payloadType)) {
+                    registrations.putIfAbsent(
+                            "topic|sbe|decoder|" + payloadType,
+                            sbeHandlerRegistrationSource(Symbols.SBE_SERIALIZER, 0, payloadType));
+                }
+                continue;
+            }
+            collectForyTypes(serializer, handler.payloadParameter().asType(), explicitForyTypes, defaultForyTypes);
         }
     }
 

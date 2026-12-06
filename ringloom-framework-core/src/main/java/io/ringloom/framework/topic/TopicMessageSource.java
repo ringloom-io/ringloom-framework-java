@@ -4,7 +4,10 @@ package io.ringloom.framework.topic;
 import io.ringloom.framework.RingloomRuntime;
 import io.ringloom.framework.dispatch.MessageExecutionPolicy;
 import io.ringloom.framework.generated.GeneratedTopicDispatcher;
+import io.ringloom.framework.status.RingloomHandlerStatus;
 import io.ringloom.service.TopicPollResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Bridges the {@link TopicRuntime} poll loop to the {@link MessageExecutionPolicy} topic-dispatch
@@ -18,6 +21,8 @@ import io.ringloom.service.TopicPollResult;
  * {@code offer} returns.
  */
 public final class TopicMessageSource {
+    private static final Logger LOGGER = LoggerFactory.getLogger(TopicMessageSource.class);
+
     private final MessageExecutionPolicy policy;
     private final GeneratedTopicDispatcher topicDispatcher;
     private final TopicMessage message = new TopicMessage();
@@ -48,7 +53,14 @@ public final class TopicMessageSource {
     public void offer(String topicName, long topicId, TopicPollResult result) {
         message.updateFrom(topicId, result.payloadSegment(), result.index());
         context.updateFrom(message, topicName);
-        policy.onTopicMessage(message, context);
+        int status = policy.onTopicMessage(message, context);
+        if (status == RingloomHandlerStatus.SERIALIZATION_ERROR) {
+            LOGGER.warn(
+                    "Failed to deserialize topic message on topic '{}' (id={}, index={})",
+                    topicName,
+                    topicId,
+                    result.index());
+        }
     }
 
     /** Returns the generated topic dispatcher, or {@code null}. */

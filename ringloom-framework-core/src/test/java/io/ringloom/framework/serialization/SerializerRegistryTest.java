@@ -7,6 +7,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.ringloom.framework.status.RingloomHandlerStatus;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
@@ -85,6 +92,45 @@ final class SerializerRegistryTest {
         assertThat(registry.decoder("sbe", Integer.class)).isSameAs(genericDecoder);
         assertThat(registry.flyweight("sbe", StringBuilder.class)).isSameAs(typedFlyweight);
         assertThat(registry.flyweight("sbe", StringBuffer.class)).isSameAs(genericFlyweight);
+    }
+
+    @Test
+    void supportsConcurrentFallbackLookupsAcrossThreads() throws Exception {
+        // Given
+        MessageEncoder<Object> genericEncoder = new GenericEncoder();
+        MessageDecoder<Object> genericDecoder = new GenericDecoder();
+        SerializerRegistry registry = SerializerRegistry.builder()
+                .encoder("fory", Object.class, genericEncoder)
+                .decoder("fory", Object.class, genericDecoder)
+                .build();
+        Class<?>[] types = {Integer.class, Long.class, Double.class, Short.class, Byte.class, Boolean.class};
+        int threads = 16;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+
+        // When / Then
+        try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
+            List<Future<Void>> futures = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                int threadIndex = t;
+                Callable<Void> task = () -> {
+                    ready.countDown();
+                    start.await();
+                    for (int i = 0; i < 2_000; i++) {
+                        Class<?> type = types[(threadIndex + i) % types.length];
+                        assertThat(registry.encoder("fory", type)).isSameAs(genericEncoder);
+                        assertThat(registry.decoder("fory", type)).isSameAs(genericDecoder);
+                    }
+                    return null;
+                };
+                futures.add(executor.submit(task));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<Void> future : futures) {
+                future.get();
+            }
+        }
     }
 
     @Test

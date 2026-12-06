@@ -7,6 +7,7 @@ import io.ringloom.framework.metrics.MetricSample;
 import io.ringloom.framework.metrics.RingloomMetrics;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 
 /**
@@ -108,14 +109,24 @@ public final class OpenTelemetryRingloomMetricsBridge implements AutoCloseable {
             case COUNTER ->
                 meter.counterBuilder(name)
                         .setDescription("RingLoom native counter " + name)
-                        .buildWithCallback(measurement ->
-                                measurement.record(metrics.sample(name).value()));
+                        .buildWithCallback(measurement -> {
+                            try {
+                                measurement.record(metrics.sample(name).value());
+                            } catch (NoSuchElementException ignored) {
+                                // Metric has not been registered in the native registry yet.
+                            }
+                        });
             case GAUGE ->
                 meter.gaugeBuilder(name)
                         .ofLongs()
                         .setDescription("RingLoom native gauge " + name)
-                        .buildWithCallback(measurement ->
-                                measurement.record(metrics.sample(name).value()));
+                        .buildWithCallback(measurement -> {
+                            try {
+                                measurement.record(metrics.sample(name).value());
+                            } catch (NoSuchElementException ignored) {
+                                // Metric has not been registered in the native registry yet.
+                            }
+                        });
         };
     }
 

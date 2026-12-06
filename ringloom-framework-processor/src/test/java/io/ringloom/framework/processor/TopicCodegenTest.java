@@ -91,7 +91,10 @@ final class TopicCodegenTest {
                 .contains("public List<GeneratedTopicHandlerBinding> topicHandlers()")
                 .contains("GeneratedTopicHandlerBinding")
                 .contains("public GeneratedTopicDispatcher topicDispatcher()")
-                .contains("public void initializeTopicIds(long[] resolvedTopicIds)");
+                .contains("public void initializeTopicIds(long[] resolvedTopicIds)")
+                .contains("test.Quote.class")
+                .contains("generatedTopicDispatcher().initializeSerializers(serializers)")
+                .contains("topicDispatcher.initializeSerializers(this.serializers)");
     }
 
     @Test

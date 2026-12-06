@@ -67,6 +67,20 @@ final class OpenTelemetryRingloomMetricsBridgeTest {
     }
 
     @Test
+    void skipsUnregisteredMetricsUntilTheyExist() {
+        // Given
+        TestMetrics metrics = new TestMetrics();
+        InMemoryMetricReader reader = InMemoryMetricReader.create();
+        OpenTelemetryRingloomMetricsBridge bridge = bridge(reader, metrics);
+        bridge.registerCounter("late.counter");
+
+        // When / Then
+        assertThat(reader.collectAllMetrics()).isEmpty();
+        metrics.put("late.counter", MetricKind.COUNTER, 7);
+        assertThat(longSum(reader.collectAllMetrics(), "late.counter")).isEqualTo(7);
+    }
+
+    @Test
     void closeUnregistersInstruments() {
         // Given
         TestMetrics metrics = new TestMetrics();

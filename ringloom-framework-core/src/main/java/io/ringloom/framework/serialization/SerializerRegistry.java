@@ -1,28 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.ringloom.framework.serialization;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
-import org.agrona.collections.Object2ObjectHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Registry of named, typed encoders, decoders, and flyweight decoders available to generated
  * code.
  *
  * <p>Lookups prefer an exact payload type match and then fall back to the most specific
- * assignable registration for the same serializer name.
+ * assignable registration for the same serializer name. Built instances are immutable and safe for
+ * concurrent lookups across threads.
  */
 public final class SerializerRegistry {
 
     public static final SerializerRegistry EMPTY = new Builder().build();
 
-    private final Registry<MessageEncoder<?>> encoders;
-    private final Registry<MessageDecoder<?>> decoders;
-    private final Registry<FlyweightDecoder<?>> flyweights;
+    private final FrozenRegistry<MessageEncoder<?>> encoders;
+    private final FrozenRegistry<MessageDecoder<?>> decoders;
+    private final FrozenRegistry<FlyweightDecoder<?>> flyweights;
 
     private SerializerRegistry(Builder builder) {
-        this.encoders = new Registry<>(builder.encoders);
-        this.decoders = new Registry<>(builder.decoders);
-        this.flyweights = new Registry<>(builder.flyweights);
+        this.encoders = builder.encoders.freeze();
+        this.decoders = builder.decoders.freeze();
+        this.flyweights = builder.flyweights.freeze();
     }
 
     public static Builder builder() {
@@ -56,15 +59,15 @@ public final class SerializerRegistry {
         builder.flyweights.putAll(flyweights);
     }
 
-    private static <T> T lookup(Registry<T> values, String name, Class<?> requestedType) {
+    private static <T> T lookup(FrozenRegistry<T> values, String name, Class<?> requestedType) {
         return values.lookup(name, requestedType);
     }
 
     public static final class Builder {
 
-        private final Registry<MessageEncoder<?>> encoders = new Registry<>();
-        private final Registry<MessageDecoder<?>> decoders = new Registry<>();
-        private final Registry<FlyweightDecoder<?>> flyweights = new Registry<>();
+        private final MutableRegistry<MessageEncoder<?>> encoders = new MutableRegistry<>();
+        private final MutableRegistry<MessageDecoder<?>> decoders = new MutableRegistry<>();
+        private final MutableRegistry<FlyweightDecoder<?>> flyweights = new MutableRegistry<>();
 
         public <T> Builder encoder(String name, Class<T> type, MessageEncoder<? super T> encoder) {
             encoders.put(
@@ -100,28 +103,75 @@ public final class SerializerRegistry {
         }
     }
 
-    private static final class Registry<T> {
-        private final Object2ObjectHashMap<String, Object2ObjectHashMap<Class<?>, T>> values =
-                new Object2ObjectHashMap<>();
+    private static final class MutableRegistry<T> {
+        private final Map<String, Map<Class<?>, T>> values = new HashMap<>();
 
-        private Registry() {}
+        private void put(String name, Class<?> type, T value) {
+            values.computeIfAbsent(name, ignored -> new HashMap<>()).put(type, value);
+        }
 
-        private Registry(Registry<? extends T> source) {
-            putAll(source);
+        private void putAll(FrozenRegistry<T> source) {
+            for (Map.Entry<String, Bucket<T>> sourceEntry : source.buckets.entrySet()) {
+                values.computeIfAbsent(sourceEntry.getKey(), ignored -> new HashMap<>())
+                        .putAll(sourceEntry.getValue().exact());
+            }
+        }
+
+        private FrozenRegistry<T> freeze() {
+            Map<String, Bucket<T>> frozen = HashMap.newHashMap(values.size());
+            for (Map.Entry<String, Map<Class<?>, T>> entry : values.entrySet()) {
+                frozen.put(entry.getKey(), new Bucket<>(Map.copyOf(entry.getValue())));
+            }
+            return new FrozenRegistry<>(Map.copyOf(frozen));
+        }
+    }
+
+    private static final class FrozenRegistry<T> {
+        private final Map<String, Bucket<T>> buckets;
+
+        private FrozenRegistry(Map<String, Bucket<T>> buckets) {
+            this.buckets = buckets;
         }
 
         private T lookup(String name, Class<?> requestedType) {
-            Object2ObjectHashMap<Class<?>, T> bucket = values.get(name);
-            if (bucket == null) {
-                return null;
+            Bucket<T> bucket = buckets.get(name);
+            return bucket == null ? null : bucket.lookup(requestedType);
+        }
+    }
+
+    private static final class Bucket<T> {
+        private static final Object MISSING = new Object();
+
+        private final Map<Class<?>, T> exact;
+        private final ConcurrentHashMap<Class<?>, Object> resolved = new ConcurrentHashMap<>();
+
+        private Bucket(Map<Class<?>, T> exact) {
+            this.exact = exact;
+        }
+
+        private Map<Class<?>, T> exact() {
+            return exact;
+        }
+
+        @SuppressWarnings("unchecked")
+        private T lookup(Class<?> requestedType) {
+            T direct = exact.get(requestedType);
+            if (direct != null) {
+                return direct;
             }
-            T exact = bucket.get(requestedType);
-            if (exact != null) {
-                return exact;
+            Object cached = resolved.get(requestedType);
+            if (cached != null) {
+                return cached == MISSING ? null : (T) cached;
             }
+            T best = resolveAssignable(requestedType);
+            resolved.putIfAbsent(requestedType, best == null ? MISSING : best);
+            return best;
+        }
+
+        private T resolveAssignable(Class<?> requestedType) {
             Class<?> bestType = null;
             T best = null;
-            for (java.util.Map.Entry<Class<?>, T> entry : bucket.entrySet()) {
+            for (Map.Entry<Class<?>, T> entry : exact.entrySet()) {
                 Class<?> candidate = entry.getKey();
                 if (!candidate.isAssignableFrom(requestedType)) {
                     continue;
@@ -132,26 +182,6 @@ public final class SerializerRegistry {
                 }
             }
             return best;
-        }
-
-        private void put(String name, Class<?> type, T value) {
-            Object2ObjectHashMap<Class<?>, T> bucket = values.get(name);
-            if (bucket == null) {
-                bucket = new Object2ObjectHashMap<>();
-                values.put(name, bucket);
-            }
-            bucket.put(type, value);
-        }
-
-        private void putAll(Registry<? extends T> source) {
-            for (var sourceEntry : source.values.entrySet()) {
-                Object2ObjectHashMap<Class<?>, T> targetBucket = values.get(sourceEntry.getKey());
-                if (targetBucket == null) {
-                    targetBucket = new Object2ObjectHashMap<>();
-                    values.put(sourceEntry.getKey(), targetBucket);
-                }
-                targetBucket.putAll(sourceEntry.getValue());
-            }
         }
     }
 
